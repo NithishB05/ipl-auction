@@ -360,48 +360,42 @@ export default function App() {
         return;
       }
 
-      const mode = data.mode || 'host-player';
-      const maxMembers = mode === 'dedicated-host' ? 11 : 10;
-      const joinedAt = serverNow();
-      const reservation = await runTransaction(targetRef, (current) => {
-        if (!current || current.members?.[uid]) return;
-        const members = current.members || {};
-        if (Object.keys(members).length >= maxMembers) return;
-        return {
-          ...current,
-          members: { ...members, [uid]: { name, team: '', logo: '', isHost: false, joinedAt } },
-        };
-      }, { applyLocally: false });
-
-      if (!reservation.committed) {
-        const latest = reservation.snapshot.val();
-        const latestMembers = latest?.members || {};
-        const latestTeams = latest?.teams || {};
-        if (latestMembers[uid]) {
-          const member = latestMembers[uid];
-          const hostFlag = latest.hostUid === uid;
-          setRoomCode(code);
-          setMyPlayerId(uid);
-          setMyPlayerName(member.name || name);
-          setMyTeamKey(member.team || '');
-          setIsHost(hostFlag);
-          setGameState(latest);
-          setInWaitingRoom(true);
-          saveSession({ roomCode: code, myPlayerName: member.name || name, myTeamKey: member.team || '', myTeamLogo: member.logo || '', isHost: hostFlag });
-          listenToRoom(db, code, uid);
-          return;
-        }
-        if (Object.keys(latestMembers).length >= maxMembers) {
-          return showToast(`Room is full (${Object.keys(latestMembers).length}/${maxMembers} players).`, 'error');
-        }
-        const freeTeamExists = TEAMS.some((team) => {
-          const entry = latestTeams[team.key];
-          return !entry?.ownerId || !latestMembers[entry.ownerId] || latestMembers[entry.ownerId]?.team !== team.key;
-        });
-        if (!freeTeamExists) return showToast('All 10 teams in this room are assigned.', 'error');
-        return showToast('Could not reserve a seat. Please try joining again.', 'error');
+      const latestSnap = await get(targetRef);
+      const latest = latestSnap.val();
+      if (!latest) return showToast('Room not found!', 'error');
+      if (latest.members?.[uid]) {
+        const member = latest.members[uid];
+        const hostFlag = latest.hostUid === uid;
+        setRoomCode(code);
+        setMyPlayerId(uid);
+        setMyPlayerName(member.name || name);
+        setMyTeamKey(member.team || '');
+        setIsHost(hostFlag);
+        setGameState(latest);
+        setInWaitingRoom(true);
+        saveSession({ roomCode: code, myPlayerName: member.name || name, myTeamKey: member.team || '', myTeamLogo: member.logo || '', isHost: hostFlag });
+        listenToRoom(db, code, uid);
+        return;
       }
-      const joinedRoom = reservation.snapshot.val();
+
+      const mode = latest.mode || 'host-player';
+      const maxMembers = mode === 'dedicated-host' ? 11 : 10;
+      const currentMembers = latest.members || {};
+      const teamHasSpace = TEAMS.some((team) => {
+        const ownerId = latest.teams?.[team.key]?.ownerId;
+        return !ownerId || !currentMembers[ownerId] || currentMembers[ownerId]?.team !== team.key;
+      });
+      if (Object.keys(currentMembers).length >= maxMembers) {
+        return showToast(`Room is full (${Object.keys(currentMembers).length}/${maxMembers} players).`, 'error');
+      }
+      if (!teamHasSpace) return showToast('All 10 teams in this room are assigned.', 'error');
+
+      const newMember = { name, team: '', logo: '', isHost: false, joinedAt: serverNow() };
+      await set(ref(db, `rooms/${code}/members/${uid}`), newMember);
+      const joinedRoom = {
+        ...latest,
+        members: { ...currentMembers, [uid]: newMember },
+      };
 
       setRoomCode(code);
       setMyPlayerId(uid);
@@ -468,23 +462,25 @@ export default function App() {
   const handleClaimTeam = async () => {
     if (!servicesRef.current || !roomCode || !myPlayerId) return;
     const team = teamSelectKey;
-    const targetRef = ref(servicesRef.current.db, `rooms/${roomCode}`);
+    const { db } = servicesRef.current;
+    const roomRef = ref(db, `rooms/${roomCode}`);
     const logo = TEAM_LOGOS[team] || '';
-    const result = await runTransaction(targetRef, (current) => {
-      if (!current?.members?.[myPlayerId]) return;
-      const existing = current.teams?.[team];
-      const existingOwnerStillInRoom = existing?.ownerId && current.members?.[existing.ownerId]?.team === team;
-      if (existingOwnerStillInRoom && existing.ownerId !== myPlayerId) return;
-      const teamData = existing || { name: team, logo, purse: 120, spent: 0, rtm: 5, players: [] };
-      return {
-        ...current,
-        teams: { ...(current.teams || {}), [team]: { ...teamData, name: team, logo, ownerName: myPlayerName, ownerId: myPlayerId } },
-        members: { ...current.members, [myPlayerId]: { ...current.members[myPlayerId], team, logo } },
-      };
-    }, { applyLocally: false });
-    if (!result.committed) return showToast('That team was just taken. Choose another team.', 'error');
+    try {
+      const roomSnap = await get(roomRef);
+      const room = roomSnap.val();
+      if (!room?.members?.[myPlayerId]) return showToast('Your room seat expired. Join the room again.', 'error');
+      const teamRef = ref(db, `rooms/${roomCode}/teams/${team}`);
+      const result = await runTransaction(teamRef, (current) => {
+        if (current?.ownerId && current.ownerId !== myPlayerId && room.members?.[current.ownerId]) return;
+        const teamData = current || { name: team, logo, purse: 120, spent: 0, rtm: 5, players: [] };
+        return { ...teamData, name: team, logo, ownerName: myPlayerName, ownerId: myPlayerId };
+      }, { applyLocally: false });
+      if (!result.committed) return showToast('That team was just taken. Choose another team.', 'error');
+      await update(ref(db, `rooms/${roomCode}/members/${myPlayerId}`), { team, logo });
+    } catch (error) {
+      return handlePermissionOrGenericError(error, 'joining the team');
+    }
     setMyTeamKey(team);
-    setGameState(result.snapshot.val());
     saveSession({ roomCode, myPlayerName, myTeamKey: team, myTeamLogo: logo, isHost });
     showToast(`${team} joined.`, 'success');
   };
