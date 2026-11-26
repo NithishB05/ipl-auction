@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PLAYERS } from '../data/players';
 import { TEAM_LOGOS } from '../data/teams';
 import { computeNextBid, fmtLakh } from '../utils/auction';
@@ -61,7 +61,14 @@ export default function GameScreen({
   onSellOrUnsold,
   onUseRtm,
   onResetAuction,
+  onLeaveRoom,
+  onTimerExpired,
 }) {
+  const [now, setNow] = useState(Date.now());
+  const [selectedTeam, setSelectedTeam] = useState(null);
+  const [followActivity, setFollowActivity] = useState(true);
+  const expiredIndexRef = useRef(null);
+  const activityRef = useRef(null);
   const auc = (gameState && gameState.auction) || {};
   const teams = (gameState && gameState.teams) || {};
   const idx = Number.isInteger(auc.currentIndex) ? auc.currentIndex : 0;
@@ -69,6 +76,19 @@ export default function GameScreen({
   const complete = !player;
 
   const bidState = auc.bid || {};
+  const timerDeadline = bidState.deadlineAt || (now + 10000);
+  const secondsLeft = Math.max(0, Math.ceil((timerDeadline - now) / 1000));
+  useEffect(() => {
+    const ticker = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(ticker);
+  }, []);
+  useEffect(() => {
+    const timerKey = `${idx}:${timerDeadline}`;
+    if (isHost && !complete && secondsLeft === 0 && expiredIndexRef.current !== timerKey) {
+      expiredIndexRef.current = timerKey;
+      onTimerExpired(idx);
+    }
+  }, [complete, idx, isHost, onTimerExpired, secondsLeft, timerDeadline]);
   const bid = complete ? 0 : bidState.highestBid || player.base;
   const bidTeam = bidState.highestByTeam;
   const bidName = bidState.highestByName;
@@ -97,9 +117,17 @@ export default function GameScreen({
   } else if (teamFull) {
     bidBtnDisabled = true;
     bidBtnText = '✅ SQUAD FULL';
+  } else if (!myTeamKey) {
+    bidBtnDisabled = true;
+    bidBtnText = '👑 HOST IS NOT BIDDING';
   }
 
-  const recentFeed = [...(bidState.bidFeed || [])].reverse().slice(0, 15);
+  const recentFeed = [...(auc.activity || bidState.bidFeed || [])].slice(-50);
+  useEffect(() => {
+    if (followActivity && activityRef.current) {
+      activityRef.current.scrollTop = activityRef.current.scrollHeight;
+    }
+  }, [followActivity, recentFeed.length]);
   const soldPlayers = auc.soldPlayers || [];
   const unsoldPlayers = auc.unsoldPlayers || [];
   const top5 = [...soldPlayers].sort((a, b) => b.bid - a.bid).slice(0, 5);
@@ -115,13 +143,15 @@ export default function GameScreen({
       <div className="topbar">
         <span className="topbar-brand">🏏 IPL AUCTION</span>
         <span className="topbar-room">ROOM: {roomCode}</span>
+        <span className={`auction-timer${secondsLeft <= 3 ? ' urgent' : ''}`} aria-live="polite">⏱ {secondsLeft}s</span>
         <div className="live-badge">
           <div className="live-dot" />
           LIVE
         </div>
         <span className="topbar-you">
-          You: <span>{`${myPlayerName} (${myTeamKey})`}</span>
+          You: <span>{`${myPlayerName}${myTeamKey ? ` (${myTeamKey})` : ' · Host'}`}</span>
         </span>
+        <button type="button" className="btn btn-ghost btn-sm topbar-leave" onClick={onLeaveRoom}>Leave auction</button>
       </div>
 
       {/* Main 3-column layout */}
@@ -136,15 +166,16 @@ export default function GameScreen({
                 typeof t.purse === 'number'
                   ? `${t.purse.toFixed(2)} Cr`
                   : '120 Cr';
-              const playerNames =
-                (t.players || [])
-                  .map((p) => `${p.name} (${fmtLakh(p.bid)})`)
-                  .join(', ') || '—';
+              const players = t.players || [];
+              const overseasCount = players.filter((p) => (p.country || '').toLowerCase() !== 'india').length;
 
               return (
-                <div
+                <button
                   key={key}
+                  type="button"
                   className={`team-item${isMe ? ' my-team' : ''}`}
+                  onClick={() => setSelectedTeam([key, t])}
+                  aria-label={`View ${key} roster`}
                 >
                   <div className="team-item-top">
                     <TeamLogo teamKey={key} />
@@ -152,14 +183,11 @@ export default function GameScreen({
                       <div className="team-name-sm">
                         {key} {isMe ? '⭐' : ''}
                       </div>
-                      <div className="team-purse-sm">
-                        {purseStr} | {(t.players || []).length} players | RTM:{' '}
-                        {t.rtm ?? 5}
-                      </div>
+                      <div className="team-purse-sm">{players.length} players · {overseasCount} overseas</div>
                     </div>
+                    <div className="team-purse-value">{purseStr}</div>
                   </div>
-                  <div className="team-players-sm">{playerNames}</div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -220,11 +248,13 @@ export default function GameScreen({
 
           {/* Bid feed */}
           <div
-            className="player-showcase"
-            style={{ flexDirection: 'column', padding: 16 }}
+            className="activity-panel"
           >
             <div className="panel-title">📡 Live Bid Activity</div>
-            <div className="bid-feed">
+            <div className="bid-feed" ref={activityRef} onScroll={(e) => {
+              const node = e.currentTarget;
+              setFollowActivity(node.scrollHeight - node.scrollTop - node.clientHeight < 28);
+            }} role="log" aria-live="polite" aria-label="Latest 50 bids">
               {recentFeed.map((item, i) => (
                 <div
                   key={`${item.uid || item.team}-${item.amount}-${item.ts || i}`}
@@ -232,23 +262,23 @@ export default function GameScreen({
                 >
                   <span className="feed-team">{item.team}</span>
                   <span>({item.playerName})</span>
+                  <span className="feed-player">→ {item.auctionPlayer || 'bid'}</span>
                   <span className="feed-amount">{fmtLakh(item.amount)}</span>
                 </div>
               ))}
+              {recentFeed.length === 0 && <div className="activity-empty">Bids will appear here. Up to 50 recent bids are kept.</div>}
             </div>
           </div>
 
           {/* MY BID ZONE */}
           <div className="my-bid-zone">
             <div className="my-team-label">Your Team</div>
-            <div className="team-name-display">{myTeamKey || '-'}</div>
-            <div className="purse-display">
-              Budget: {(myTeamData.purse || 0).toFixed(2)} Cr
-            </div>
+            <div className="team-name-display">{myTeamKey || 'Host'}</div>
+            {myTeamKey ? <div className="purse-display">Budget: {(myTeamData.purse || 0).toFixed(2)} Cr</div> : <div className="purse-display">Managing the auction</div>}
             <button
               type="button"
               className="bid-btn-main"
-              disabled={bidBtnDisabled}
+              disabled={bidBtnDisabled || !myTeamKey}
               onClick={onPlaceBid}
             >
               {bidBtnText}
@@ -439,6 +469,19 @@ export default function GameScreen({
           </div>
         </aside>
       </div>
+      {selectedTeam && (
+        <div className="team-modal-backdrop" onClick={() => setSelectedTeam(null)}>
+          <section className="team-modal" role="dialog" aria-modal="true" aria-labelledby="team-modal-title" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="team-modal-close" aria-label="Close team details" onClick={() => setSelectedTeam(null)}>×</button>
+            <h2 id="team-modal-title">{selectedTeam[0]} squad</h2>
+            <p className="team-modal-summary">{(selectedTeam[1].players || []).length} players · {(selectedTeam[1].players || []).filter((p) => (p.country || '').toLowerCase() !== 'india').length} overseas · {selectedTeam[1].purse?.toFixed(2) ?? '120.00'} Cr remaining</p>
+            <div className="team-roster-list">
+              {(selectedTeam[1].players || []).length ? selectedTeam[1].players.map((p, i) => <div className="team-roster-row" key={`${p.name}-${i}`}><span><strong>{p.name}</strong><small>{p.role || 'Player'} · {p.country || 'Country unknown'}</small></span><b>{fmtLakh(p.bid)}</b></div>) : <p className="activity-empty">No players bought yet.</p>}
+            </div>
+            <div className="team-modal-total">Spent <strong>{selectedTeam[1].spent?.toFixed(2) ?? '0.00'} Cr</strong> · RTM {selectedTeam[1].rtm ?? 5}</div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

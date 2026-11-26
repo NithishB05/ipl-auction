@@ -37,6 +37,7 @@ import {
 export default function App() {
   const [playerNameInput, setPlayerNameInput] = useState('');
   const [teamSelectKey, setTeamSelectKey] = useState(TEAMS[0].key);
+  const [roomMode, setRoomMode] = useState('host-player');
   const [roomCodeInput, setRoomCodeInput] = useState(() =>
     getInviteRoomFromUrl()
   );
@@ -105,6 +106,7 @@ export default function App() {
             showToast('Your seat is no longer in this room.', 'error');
             return;
           }
+          setIsHost(data.hostUid === uid);
           setGameState(data);
         },
         (error) => {
@@ -249,7 +251,8 @@ export default function App() {
       const targetRef = ref(db, `rooms/${code}`);
       const initialState = buildInitialGame();
       initialState.hostUid = uid;
-      initialState.teams[team] = {
+      initialState.mode = roomMode;
+      if (roomMode === 'host-player') initialState.teams[team] = {
         name: team,
         logo,
         purse: 120,
@@ -261,8 +264,8 @@ export default function App() {
       };
       initialState.members[uid] = {
         name,
-        team,
-        logo,
+        team: roomMode === 'host-player' ? team : '',
+        logo: roomMode === 'host-player' ? logo : '',
         isHost: true,
         joinedAt: Date.now(),
       };
@@ -277,7 +280,7 @@ export default function App() {
       setRoomCode(code);
       setMyPlayerId(uid);
       setMyPlayerName(name);
-      setMyTeamKey(team);
+      setMyTeamKey(roomMode === 'host-player' ? team : '');
       setIsHost(true);
       setGameState(initialState);
       setInWaitingRoom(true);
@@ -285,9 +288,10 @@ export default function App() {
       saveSession({
         roomCode: code,
         myPlayerName: name,
-        myTeamKey: team,
-        myTeamLogo: logo,
+        myTeamKey: roomMode === 'host-player' ? team : '',
+        myTeamLogo: roomMode === 'host-player' ? logo : '',
         isHost: true,
+        mode: roomMode,
       });
 
       listenToRoom(db, code, uid);
@@ -342,7 +346,7 @@ export default function App() {
         setMyTeamKey(member.team);
         setIsHost(hostFlag);
         setGameState(data);
-        setInWaitingRoom(true);
+        setInWaitingRoom(!data.gameStarted);
         saveSession({
           roomCode: code,
           myPlayerName: member.name,
@@ -354,7 +358,7 @@ export default function App() {
         return;
       }
 
-      if (data.gameStarted) return showToast('Game already started!', 'error');
+      const mode = data.mode || 'host-player';
       if (data.teams && data.teams[team] && data.teams[team].ownerId !== uid) {
         return showToast(
           `${team} is already taken! Choose another team.`,
@@ -362,8 +366,9 @@ export default function App() {
         );
       }
 
-      const memberCount = Object.keys(data.members || {}).length;
-      if (memberCount >= 10) return showToast('Room is full (max 10)', 'error');
+      if (Object.keys(data.teams || {}).length >= 10) {
+        return showToast('All 10 team slots in this room are taken.', 'error');
+      }
 
       const teamRef = ref(db, `rooms/${code}/teams/${team}`);
       const reservation = await runTransaction(
@@ -414,7 +419,7 @@ export default function App() {
       setMyTeamKey(team);
       setIsHost(false);
       setGameState(data);
-      setInWaitingRoom(true);
+      setInWaitingRoom(!data.gameStarted);
       saveSession({
         roomCode: code,
         myPlayerName: name,
@@ -425,6 +430,47 @@ export default function App() {
       listenToRoom(db, code, uid);
     } catch (e) {
       handlePermissionOrGenericError(e, 'joining');
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    if (!servicesRef.current || !roomCode || !myPlayerId) return;
+    const { db } = servicesRef.current;
+    const roomRef = ref(db, `rooms/${roomCode}`);
+    try {
+      const snap = await get(roomRef);
+      const latest = snap.val();
+      if (latest) {
+        const members = { ...(latest.members || {}) };
+        delete members[myPlayerId];
+        const updates = {};
+        updates[`members/${myPlayerId}`] = null;
+        if (myTeamKey) updates[`teams/${myTeamKey}`] = null;
+        if (latest.hostUid === myPlayerId) {
+          const nextHost = Object.entries(members).sort(
+            ([, a], [, b]) => (a.joinedAt || 0) - (b.joinedAt || 0)
+          )[0];
+          updates.hostUid = nextHost ? nextHost[0] : null;
+          if (nextHost) updates[`members/${nextHost[0]}/isHost`] = true;
+        }
+        if (Object.keys(members).length === 0) {
+          await remove(roomRef);
+        } else {
+          await update(roomRef, updates);
+        }
+      }
+      stopListening();
+      clearSession();
+      setInWaitingRoom(false);
+      setRoomCode('');
+      setMyPlayerId(null);
+      setMyPlayerName('');
+      setMyTeamKey('');
+      setIsHost(false);
+      setGameState(null);
+      showToast('You left the room.', 'success');
+    } catch (error) {
+      handlePermissionOrGenericError(error, 'leaving the room');
     }
   };
 
@@ -443,7 +489,11 @@ export default function App() {
     if (!isHost || !servicesRef.current) return;
     const members = (gameState && gameState.members) || {};
     const count = Object.keys(members).length;
-    if (count < 2) {
+    if ((gameState.mode || 'host-player') === 'dedicated-host') {
+      if (Object.keys(gameState.teams || {}).length !== 10) {
+        return showToast('A dedicated-host auction needs all 10 teams.', 'error');
+      }
+    } else if (count < 2) {
       return showToast('At least two players must join first.', 'error');
     }
 
@@ -452,7 +502,7 @@ export default function App() {
       await update(ref(db, `rooms/${roomCode}`), {
         gameStarted: true,
         'auction/currentIndex': 0,
-        'auction/bid': makeBidState(0),
+        'auction/bid': makeBidState(0, gameState.mode || 'host-player'),
       });
     } catch (err) {
       console.error('Failed to start auction:', err);
@@ -471,16 +521,19 @@ export default function App() {
     lastBidTimestampRef.current = Date.now();
 
     const { db } = servicesRef.current;
-    const bidRef = ref(db, `rooms/${roomCode}/auction/bid`);
+    const auctionRef = ref(db, `rooms/${roomCode}/auction`);
 
     try {
       const result = await runTransaction(
-        bidRef,
-        (current) => {
+        auctionRef,
+        (auction) => {
+          const current = auction && auction.bid;
           if (
             !current ||
             current.index !== idx ||
-            current.highestByTeam === myTeamKey
+            current.highestByTeam === myTeamKey ||
+            current.settled ||
+            (current.deadlineAt && current.deadlineAt <= Date.now())
           ) {
             return;
           }
@@ -491,25 +544,33 @@ export default function App() {
           const feedItem = {
             team: myTeamKey,
             playerName: myPlayerName,
+            auctionPlayer: PLAYERS[idx].name,
             uid: myPlayerId,
             amount: newBid,
             ts: Date.now(),
           };
-          return {
+          const nextBidState = {
             ...current,
             highestBid: newBid,
             highestByTeam: myTeamKey,
             highestByName: myPlayerName,
             highestByUid: myPlayerId,
-            bidFeed: [...(current.bidFeed || []), feedItem].slice(-20),
+            bidFeed: [...(current.bidFeed || []), feedItem].slice(-50),
+            deadlineAt: Math.min(
+              (current.deadlineAt || Date.now()) + 5000,
+              Date.now() + ((current.timerCapSeconds || 10) * 1000)
+            ),
+            settled: false,
           };
+          const activity = [...(auction.activity || []), feedItem].slice(-50);
+          return { ...auction, bid: nextBidState, activity };
         },
         { applyLocally: false }
       );
 
       if (result.committed) {
         showToast(
-          `Bid placed: ${fmtLakh(result.snapshot.val().highestBid)}`,
+          `Bid placed: ${fmtLakh(result.snapshot.val().bid.highestBid)}`,
           'success'
         );
       } else {
@@ -529,7 +590,7 @@ export default function App() {
     const { db } = servicesRef.current;
     update(ref(db, `rooms/${roomCode}/auction`), {
       currentIndex: idx,
-      bid: makeBidState(idx),
+      bid: makeBidState(idx, gameState.mode || 'host-player'),
     });
   };
 
@@ -548,7 +609,7 @@ export default function App() {
       unsoldPlayers: unsold,
       unsoldCount: unsold.length,
       currentIndex: nextIdx,
-      bid: makeBidState(nextIdx),
+      bid: makeBidState(nextIdx, gameState.mode || 'host-player'),
     });
     showBanner('⏭️', 'Skipped', `${player.name} moved to unsold`);
   };
@@ -572,7 +633,7 @@ export default function App() {
         unsoldPlayers: unsold,
         unsoldCount: unsold.length,
         currentIndex: nextIdx,
-        bid: makeBidState(nextIdx),
+        bid: makeBidState(nextIdx, gameState.mode || 'host-player'),
       });
       showBanner('❌', 'Unsold', `${player.name} goes unsold`);
       return;
@@ -591,7 +652,7 @@ export default function App() {
     const newSpent = +(teamData.spent + bidCr).toFixed(2);
     const newPlayers = [
       ...(teamData.players || []),
-      { name: player.name, bid, role: player.role },
+      { name: player.name, bid, role: player.role, country: player.country },
     ];
     const soldPlayers = [
       ...(auc.soldPlayers || []),
@@ -606,7 +667,7 @@ export default function App() {
     updates['auction/soldPlayers'] = soldPlayers;
     updates['auction/soldCount'] = (auc.soldCount || 0) + 1;
     updates['auction/currentIndex'] = nextIdx;
-    updates['auction/bid'] = makeBidState(nextIdx);
+    updates['auction/bid'] = makeBidState(nextIdx, gameState.mode || 'host-player');
 
     update(ref(db, `rooms/${roomCode}`), updates);
     showBanner(
@@ -662,7 +723,7 @@ export default function App() {
     const newSpent = +(prevTeam.spent + bidCr).toFixed(2);
     const newPlayers = [
       ...(prevTeam.players || []),
-      { name: player.name, bid, role: player.role },
+      { name: player.name, bid, role: player.role, country: player.country },
     ];
     const soldPlayers = [
       ...(auc.soldPlayers || []),
@@ -678,7 +739,7 @@ export default function App() {
     updates['auction/soldPlayers'] = soldPlayers;
     updates['auction/soldCount'] = (auc.soldCount || 0) + 1;
     updates['auction/currentIndex'] = nextIdx;
-    updates['auction/bid'] = makeBidState(nextIdx);
+    updates['auction/bid'] = makeBidState(nextIdx, gameState.mode || 'host-player');
 
     const { db } = servicesRef.current;
     update(ref(db, `rooms/${roomCode}`), updates);
@@ -687,6 +748,17 @@ export default function App() {
       'RTM Used!',
       `${player.name} retained by ${prevTeamKey} for ${fmtLakh(bid)}`
     );
+  };
+
+  const handleTimerExpired = async (expectedIndex) => {
+    if (!isHost || !servicesRef.current) return;
+    const { db } = servicesRef.current;
+    const bidRef = ref(db, `rooms/${roomCode}/auction/bid`);
+    const result = await runTransaction(bidRef, (bid) => {
+      if (!bid || bid.index !== expectedIndex || bid.settled || bid.deadlineAt > Date.now()) return;
+      return { ...bid, settled: true };
+    }, { applyLocally: false });
+    if (result.committed) handleSellOrUnsold();
   };
 
   const handleResetAuction = () => {
@@ -703,7 +775,8 @@ export default function App() {
       resetTeams[k] = { ...v, purse: 120, spent: 0, rtm: 5, players: [] };
     });
     initial.teams = resetTeams;
-    initial.auction.bid = makeBidState(0);
+    initial.mode = gameState.mode || 'host-player';
+    initial.auction.bid = makeBidState(0, initial.mode);
 
     const { db } = servicesRef.current;
     set(ref(db, `rooms/${roomCode}`), initial);
@@ -719,6 +792,8 @@ export default function App() {
           onPlayerNameChange={setPlayerNameInput}
           teamKey={teamSelectKey}
           onTeamKeyChange={setTeamSelectKey}
+          roomMode={roomMode}
+          onRoomModeChange={setRoomMode}
           roomCodeInput={roomCodeInput}
           onRoomCodeInputChange={setRoomCodeInput}
           inWaitingRoom={inWaitingRoom}
@@ -730,6 +805,7 @@ export default function App() {
           onJoinRoom={handleJoinRoom}
           onCopyInviteLink={handleCopyInviteLink}
           onStartGame={handleStartGame}
+          onLeaveRoom={handleLeaveRoom}
         />
       ) : (
         <GameScreen
@@ -744,6 +820,8 @@ export default function App() {
           onSellOrUnsold={handleSellOrUnsold}
           onUseRtm={handleUseRtm}
           onResetAuction={handleResetAuction}
+          onLeaveRoom={handleLeaveRoom}
+          onTimerExpired={handleTimerExpired}
         />
       )}
 

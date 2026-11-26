@@ -317,6 +317,15 @@ body {
   border-color: var(--accent);
 }
 
+.mode-note {
+  margin: 8px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.leave-room-btn { display: block; margin: 12px auto 0; }
+
 .dot {
   width: 8px;
   height: 8px;
@@ -413,6 +422,17 @@ body {
   font-weight: 700;
 }
 
+.auction-timer {
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  color: var(--accent);
+  padding: 5px 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+.auction-timer.urgent { color: #fff; background: var(--red); border-color: var(--red); }
+.topbar-leave { flex: 0 0 auto; }
+
 .live-badge {
   display: inline-flex;
   align-items: center;
@@ -486,7 +506,13 @@ body {
   padding: 10px 12px;
   margin-bottom: 8px;
   transition: border-color 0.2s;
+  width: 100%;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
 }
+.team-item:hover, .team-item:focus-visible { border-color: var(--accent); outline: none; }
 
 .team-item.my-team {
   border-color: var(--accent);
@@ -518,6 +544,8 @@ body {
   margin-top: 2px;
 }
 
+.team-purse-value { margin-left: auto; color: var(--green); font-size: 12px; font-weight: 800; white-space: nowrap; }
+
 .team-players-sm {
   font-size: 11px;
   color: var(--muted);
@@ -534,6 +562,22 @@ body {
   flex-direction: column;
   gap: 16px;
 }
+
+.activity-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  height: 260px;
+  min-height: 220px;
+  flex: 0 0 260px;
+  overflow: hidden;
+}
+.activity-panel .panel-title { flex: 0 0 auto; }
+.activity-panel .bid-feed { max-height: none; min-height: 0; flex: 1; }
+.activity-empty { color: var(--muted); font-size: 12px; padding: 12px 4px; }
 
 /* Player card */
 .player-showcase {
@@ -839,6 +883,7 @@ body {
   margin-left: auto;
   font-weight: 700;
 }
+.feed-player { color: var(--muted); }
 
 /* Unsold list */
 .unsold-item {
@@ -861,6 +906,17 @@ body {
   color: var(--accent);
   font-weight: 600;
 }
+
+.team-modal-backdrop { position: fixed; inset: 0; z-index: 800; background: rgba(3, 8, 20, .76); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.team-modal { position: relative; width: min(520px, 100%); max-height: min(80vh, 700px); overflow: hidden; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; box-shadow: 0 24px 80px rgba(0,0,0,.5); }
+.team-modal h2 { margin: 0 36px 6px 0; }
+.team-modal-summary, .team-modal-total { font-size: 13px; color: var(--muted); }
+.team-modal-close { position: absolute; right: 14px; top: 10px; border: 0; background: transparent; color: var(--text); font-size: 28px; cursor: pointer; }
+.team-roster-list { overflow-y: auto; margin: 12px 0; border-top: 1px solid var(--border); }
+.team-roster-row { display: flex; gap: 12px; justify-content: space-between; align-items: center; padding: 11px 2px; border-bottom: 1px solid var(--border); }
+.team-roster-row span { display: flex; flex-direction: column; gap: 4px; }
+.team-roster-row small { color: var(--muted); }
+.team-roster-row b, .team-modal-total strong { color: var(--green); white-space: nowrap; }
 
 /* Status overlay (waiting, sold animation) */
 .status-banner {
@@ -951,6 +1007,26 @@ body {
     flex-direction: column;
     align-items: center;
   }
+  .game-layout { display: flex; flex-direction: column; }
+  .left-panel, .right-panel { overflow: visible; padding: 14px; }
+  .left-panel > div:last-child { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+  .team-item { margin: 0; }
+  .center-panel { overflow: visible; padding: 14px; }
+  .topbar { gap: 8px; padding: 10px 12px; }
+  .topbar-you { margin-left: 0; }
+}
+
+@media (max-width: 520px) {
+  .topbar-brand { font-size: 15px; }
+  .topbar-you { width: 100%; order: 5; }
+  .topbar-leave { margin-left: auto; }
+  .player-showcase { padding: 14px; gap: 14px; }
+  .player-photo-wrap { width: min(160px, 100%); height: 160px; }
+  .player-name-big { font-size: 22px; }
+  .bid-amount { font-size: 30px; }
+  .activity-panel { height: 240px; flex-basis: 240px; }
+  .host-btns .btn { min-width: 92px; }
+  .team-modal { padding: 18px; }
 }
 
 /* Scrollbar */

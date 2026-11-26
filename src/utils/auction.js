@@ -34,7 +34,7 @@ export function computeNextBid(currentBid) {
 /**
  * Builds the initial bid state object for a player at the given index.
  */
-export function makeBidState(index) {
+export function makeBidState(index, mode = 'host-player') {
   const player = PLAYERS[index];
   return {
     index,
@@ -44,6 +44,10 @@ export function makeBidState(index) {
     highestByName: null,
     highestByUid: null,
     bidFeed: [],
+    settled: false,
+    timerStartedAt: Date.now(),
+    deadlineAt: Date.now() + 10000,
+    timerCapSeconds: mode === 'host-player' ? 10 : 15,
   };
 }
 
@@ -54,6 +58,7 @@ export function buildInitialGame() {
   return {
     createdAt: Date.now(),
     gameStarted: false,
+    mode: 'host-player',
     hostUid: null,
     members: {},
     teams: {},
@@ -67,12 +72,17 @@ export function buildInitialGame() {
         highestByName: null,
         highestByUid: null,
         bidFeed: [],
+        settled: false,
+        timerStartedAt: Date.now(),
+        deadlineAt: Date.now() + 10000,
+        timerCapSeconds: 10,
       },
       soldCount: 0,
       unsoldCount: 0,
       soldPlayers: [],
       unsoldPlayers: [],
       bidFeed: [],
+      activity: [],
       playerStates: {},
     },
   };
