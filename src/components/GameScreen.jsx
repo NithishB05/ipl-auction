@@ -63,9 +63,13 @@ export default function GameScreen({
   onResetAuction,
   onLeaveRoom,
   onTimerExpired,
+  onKickMember,
+  myPlayerId,
+  serverOffset = 0,
 }) {
   const [now, setNow] = useState(Date.now());
   const [selectedTeam, setSelectedTeam] = useState(null);
+  const [selectedUnsold, setSelectedUnsold] = useState(null);
   const [followActivity, setFollowActivity] = useState(true);
   const expiredIndexRef = useRef(null);
   const activityRef = useRef(null);
@@ -76,8 +80,13 @@ export default function GameScreen({
   const complete = !player;
 
   const bidState = auc.bid || {};
-  const timerDeadline = bidState.deadlineAt || (now + 10000);
-  const secondsLeft = Math.max(0, Math.ceil((timerDeadline - now) / 1000));
+  const serverNow = now + serverOffset;
+  const timerStart = bidState.timerStartedAt || serverNow;
+  const timerDeadline = bidState.deadlineAt || (timerStart + 10000);
+  const timerDisplayNow = Math.max(serverNow, timerStart);
+  const remainingMs = Math.max(0, timerDeadline - timerDisplayNow);
+  const secondsLeft = Math.ceil(remainingMs / 1000);
+  const timerProgress = Math.max(0, Math.min(100, remainingMs / Math.max(1, timerDeadline - timerStart) * 100));
   useEffect(() => {
     const ticker = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(ticker);
@@ -108,6 +117,9 @@ export default function GameScreen({
   if (complete) {
     bidBtnDisabled = true;
     bidBtnText = '🏆 AUCTION COMPLETE';
+  } else if (!myTeamKey) {
+    bidBtnDisabled = true;
+    bidBtnText = '👑 HOST IS NOT BIDDING';
   } else if (isMyHighest) {
     bidBtnDisabled = true;
     bidBtnText = '✅ YOU ARE LEADING';
@@ -117,9 +129,6 @@ export default function GameScreen({
   } else if (teamFull) {
     bidBtnDisabled = true;
     bidBtnText = '✅ SQUAD FULL';
-  } else if (!myTeamKey) {
-    bidBtnDisabled = true;
-    bidBtnText = '👑 HOST IS NOT BIDDING';
   }
 
   const recentFeed = [...(auc.activity || bidState.bidFeed || [])].slice(-50);
@@ -143,15 +152,18 @@ export default function GameScreen({
       <div className="topbar">
         <span className="topbar-brand">🏏 IPL AUCTION</span>
         <span className="topbar-room">ROOM: {roomCode}</span>
-        <span className={`auction-timer${secondsLeft <= 3 ? ' urgent' : ''}`} aria-live="polite">⏱ {secondsLeft}s</span>
+        <div className={`auction-timer${secondsLeft <= 3 ? ' urgent' : ''}`} role="progressbar" aria-label={`Bid time remaining: ${secondsLeft} seconds`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(timerProgress)}>
+          <div className="auction-timer-track"><div className="auction-timer-fill" style={{ width: `${timerProgress}%` }} /></div>
+          <span>{secondsLeft}s</span>
+        </div>
         <div className="live-badge">
           <div className="live-dot" />
           LIVE
         </div>
-        <span className="topbar-you">
-          You: <span>{`${myPlayerName}${myTeamKey ? ` (${myTeamKey})` : ' · Host'}`}</span>
-        </span>
-        <button type="button" className="btn btn-ghost btn-sm topbar-leave" onClick={onLeaveRoom}>Leave auction</button>
+        <div className="topbar-player">
+          <span className="topbar-you">You: <span>{`${myPlayerName}${myTeamKey ? ` (${myTeamKey})` : ' · Host'}`}</span></span>
+          <button type="button" className="topbar-leave" onClick={onLeaveRoom}>Leave auction</button>
+        </div>
       </div>
 
       {/* Main 3-column layout */}
@@ -341,6 +353,15 @@ export default function GameScreen({
                   ↺ Reset
                 </button>
               </div>
+              <div className="host-player-list">
+                <div className="panel-title">Room players</div>
+                {Object.entries(gameState.members || {}).map(([uid, member]) => (
+                  <div className="host-player-row" key={uid}>
+                    <span>{member.name} <small>{member.team || (uid === gameState.hostUid ? 'Host' : 'No team')}</small></span>
+                    {uid !== myPlayerId && <button type="button" onClick={() => onKickMember(uid)}>Kick</button>}
+                  </div>
+                ))}
+              </div>
               <div style={{ marginTop: 12 }}>
                 <div
                   style={{
@@ -456,9 +477,9 @@ export default function GameScreen({
             <div>
               {unsoldPlayers.length > 0 ? (
                 unsoldPlayers.map((name, i) => (
-                  <div key={`${name}-${i}`} className="unsold-item">
-                    {name}
-                  </div>
+                  <button type="button" key={`${name}-${i}`} className="unsold-item unsold-number" onClick={() => setSelectedUnsold(PLAYERS.find((candidate) => candidate.name === name) || { name })} aria-label={`View unsold player number ${i + 1}`}>
+                    #{i + 1}
+                  </button>
                 ))
               ) : (
                 <div style={{ fontSize: 12, color: 'var(--muted)' }}>
@@ -479,6 +500,17 @@ export default function GameScreen({
               {(selectedTeam[1].players || []).length ? selectedTeam[1].players.map((p, i) => <div className="team-roster-row" key={`${p.name}-${i}`}><span><strong>{p.name}</strong><small>{p.role || 'Player'} · {p.country || 'Country unknown'}</small></span><b>{fmtLakh(p.bid)}</b></div>) : <p className="activity-empty">No players bought yet.</p>}
             </div>
             <div className="team-modal-total">Spent <strong>{selectedTeam[1].spent?.toFixed(2) ?? '0.00'} Cr</strong> · RTM {selectedTeam[1].rtm ?? 5}</div>
+          </section>
+        </div>
+      )}
+      {selectedUnsold && (
+        <div className="team-modal-backdrop" onClick={() => setSelectedUnsold(null)}>
+          <section className="team-modal unsold-modal" role="dialog" aria-modal="true" aria-labelledby="unsold-modal-title" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="team-modal-close" aria-label="Close player details" onClick={() => setSelectedUnsold(null)}>×</button>
+            <div className="panel-title">UNSOLD PLAYER</div>
+            <h2 id="unsold-modal-title">{selectedUnsold.name}</h2>
+            <p className="team-modal-summary">{selectedUnsold.role || 'Player'} · {selectedUnsold.country || 'Country unknown'}</p>
+            {selectedUnsold.base && <div className="team-modal-total">Base price <strong>{fmtLakh(selectedUnsold.base)}</strong></div>}
           </section>
         </div>
       )}

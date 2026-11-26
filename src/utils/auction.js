@@ -34,7 +34,7 @@ export function computeNextBid(currentBid) {
 /**
  * Builds the initial bid state object for a player at the given index.
  */
-export function makeBidState(index, mode = 'host-player') {
+export function makeBidState(index, mode = 'host-player', startedAt = Date.now()) {
   const player = PLAYERS[index];
   return {
     index,
@@ -45,8 +45,8 @@ export function makeBidState(index, mode = 'host-player') {
     highestByUid: null,
     bidFeed: [],
     settled: false,
-    timerStartedAt: Date.now(),
-    deadlineAt: Date.now() + 10000,
+    timerStartedAt: startedAt,
+    deadlineAt: startedAt + 10000,
     timerCapSeconds: mode === 'host-player' ? 10 : 15,
   };
 }

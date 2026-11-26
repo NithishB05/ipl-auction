@@ -108,9 +108,17 @@ export default function LobbyScreen({
   onCopyInviteLink,
   onStartGame,
   onLeaveRoom,
+  onClaimTeam,
+  availableTeams = [],
+  myTeamKey,
+  onKickMember,
+  myPlayerId,
 }) {
-  const members = Object.values((gameState && gameState.members) || {});
+  const members = Object.entries((gameState && gameState.members) || {});
   const memberCount = members.length;
+  const ownedTeamCount = Object.values(gameState?.teams || {}).filter((team) => team?.ownerId).length;
+  const unassignedCount = members.filter(([, member]) => !member.team).length;
+  const isDedicatedHost = gameState?.mode === 'dedicated-host' && isHost;
 
   return (
     <div id="lobbyScreen">
@@ -124,7 +132,7 @@ export default function LobbyScreen({
           <div className="lobby-card">
             <AuthErrorAlert authError={authError} />
 
-            <h2>Your Name &amp; Team</h2>
+            <h2>Join an Auction</h2>
             <div className="form-group">
               <label htmlFor="roomModeIn">Auction Mode</label>
               <select id="roomModeIn" value={roomMode} onChange={(e) => onRoomModeChange(e.target.value)}>
@@ -144,14 +152,7 @@ export default function LobbyScreen({
               />
             </div>
 
-            {roomMode === 'host-player' ? (
-              <div className="form-group">
-                <label htmlFor="teamSelectIn">Choose Your IPL Team</label>
-                <select id="teamSelectIn" value={teamKey} onChange={(e) => onTeamKeyChange(e.target.value)}>
-                  {TEAMS.map((team) => <option key={team.key} value={team.key}>{team.label}</option>)}
-                </select>
-              </div>
-            ) : <p className="mode-note">You will host the auction. Players can fill all 10 team slots.</p>}
+            {roomMode === 'dedicated-host' && <p className="mode-note">You will host the auction. Players can fill all 10 team slots after the room opens.</p>}
 
             <button
               type="button"
@@ -200,7 +201,7 @@ export default function LobbyScreen({
                 <div className="live-dot" />
                 LIVE
               </div>
-              <h2 style={{ margin: 0 }}>Waiting for players…</h2>
+              <h2 style={{ margin: 0 }}>{gameState?.gameStarted ? 'Join the live auction' : 'Room lobby'}</h2>
             </div>
 
             <div className="room-code-display">
@@ -222,33 +223,51 @@ export default function LobbyScreen({
                 Players Joined (<span>{memberCount}</span>)
               </h3>
               <div>
-                {members.map((m, idx) => (
+                {members.map(([uid, m], idx) => (
                   <div
-                    key={m.team + '-' + m.name + '-' + idx}
+                    key={uid || m.team + '-' + m.name + '-' + idx}
                     className={`player-pill${m.isHost ? ' host' : ''}`}
                   >
                     <span className={`dot${m.isHost ? ' host' : ''}`} />
                     <span>{m.name}</span>
-                    <small style={{ color: 'var(--muted)' }}>{m.team}</small>
+                    <small style={{ color: 'var(--muted)' }}>{m.team || 'choosing team'}</small>
                     {m.isHost ? ' 👑' : null}
+                    {isHost && uid !== myPlayerId && <button type="button" className="kick-member-btn" onClick={() => onKickMember(uid)}>Kick</button>}
                   </div>
                 ))}
               </div>
             </div>
 
-            <button
+            {!myTeamKey && !isDedicatedHost && (
+              <div className="claim-team-box">
+                <h3>Choose a team</h3>
+                {availableTeams.length ? <>
+                  <div className="form-group">
+                    <label htmlFor="teamSelectIn">Available IPL teams</label>
+                    <select id="teamSelectIn" value={teamKey} onChange={(e) => onTeamKeyChange(e.target.value)}>
+                      {availableTeams.map((team) => <option key={team.key} value={team.key}>{team.label}</option>)}
+                    </select>
+                  </div>
+                  <button type="button" className="btn btn-primary" onClick={onClaimTeam}>Join {teamKey}</button>
+                </> : <p className="mode-note">All teams are taken. Ask the host to release a team.</p>}
+              </div>
+            )}
+
+            {!gameState?.gameStarted && <button
               type="button"
               className="btn btn-primary"
               style={{ marginTop: 16 }}
-              disabled={!isHost || (gameState?.mode === 'dedicated-host' ? Object.keys(gameState?.teams || {}).length !== 10 : memberCount < 2)}
+              disabled={!isHost || (gameState?.mode === 'dedicated-host' ? ownedTeamCount !== 10 : memberCount < 2 || unassignedCount > 0)}
               onClick={onStartGame}
             >
               {isHost
-                ? gameState?.mode === 'dedicated-host' && Object.keys(gameState?.teams || {}).length !== 10
-                  ? `🚀 Need 10 teams (${Object.keys(gameState?.teams || {}).length}/10)`
-                  : `🚀 Start Auction (${Object.keys(gameState?.teams || {}).length} teams)`
+                ? gameState?.mode === 'dedicated-host' && ownedTeamCount !== 10
+                  ? `🚀 Need 10 teams (${ownedTeamCount}/10)`
+                  : gameState?.mode !== 'dedicated-host' && unassignedCount > 0
+                    ? `🚀 Waiting for ${unassignedCount} player${unassignedCount === 1 ? '' : 's'} to choose a team`
+                    : `🚀 Start Auction (${ownedTeamCount} teams)`
                 : '⏳ Waiting for host to start…'}
-            </button>
+            </button>}
 
             <p
               style={{
@@ -258,7 +277,7 @@ export default function LobbyScreen({
                 marginTop: 8,
               }}
             >
-              {gameState?.mode === 'dedicated-host' ? 'The auction starts when all 10 teams have joined.' : 'Only the host can start the game.'}
+              {gameState?.gameStarted ? 'Choose an available team to enter the live auction.' : gameState?.mode === 'dedicated-host' ? 'The auction starts when all 10 teams have joined.' : 'All players must choose a team before the host can start.'}
             </p>
             <button type="button" className="btn btn-ghost leave-room-btn" onClick={onLeaveRoom}>Leave room</button>
           </div>

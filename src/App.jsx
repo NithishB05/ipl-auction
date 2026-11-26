@@ -3,7 +3,6 @@ import {
   get,
   onValue,
   ref,
-  remove,
   runTransaction,
   set,
   update,
@@ -38,6 +37,7 @@ export default function App() {
   const [playerNameInput, setPlayerNameInput] = useState('');
   const [teamSelectKey, setTeamSelectKey] = useState(TEAMS[0].key);
   const [roomMode, setRoomMode] = useState('host-player');
+  const [serverOffset, setServerOffset] = useState(0);
   const [roomCodeInput, setRoomCodeInput] = useState(() =>
     getInviteRoomFromUrl()
   );
@@ -65,6 +65,11 @@ export default function App() {
   const toastTimerRef = useRef(null);
   const bannerTimerRef = useRef(null);
   const lastBidTimestampRef = useRef(0);
+  const serverOffsetRef = useRef(0);
+  const clockUnsubRef = useRef(null);
+  const serverNow = () => Date.now() + serverOffsetRef.current;
+  const makeNextBidState = (index, mode = gameState?.mode || 'host-player') =>
+    makeBidState(index, mode, serverNow() + 2800);
 
   const showToast = useCallback((message, type = '') => {
     setToast({ message, type, visible: true });
@@ -103,6 +108,11 @@ export default function App() {
             clearSession();
             setInWaitingRoom(false);
             setGameState(null);
+            setRoomCode('');
+            setMyPlayerId(null);
+            setMyPlayerName('');
+            setMyTeamKey('');
+            setIsHost(false);
             showToast('Your seat is no longer in this room.', 'error');
             return;
           }
@@ -130,6 +140,11 @@ export default function App() {
     try {
       const { db, auth } = initFirebaseServices();
       servicesRef.current = { db, auth };
+      clockUnsubRef.current = onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
+        const offset = Number(snap.val()) || 0;
+        serverOffsetRef.current = offset;
+        setServerOffset(offset);
+      });
 
       const authPromise = ensureAnonymousUser(auth)
         .then((user) => {
@@ -197,6 +212,7 @@ export default function App() {
 
     return () => {
       stopListening();
+      if (clockUnsubRef.current) clockUnsubRef.current();
       clearTimeout(toastTimerRef.current);
       clearTimeout(bannerTimerRef.current);
     };
@@ -222,8 +238,6 @@ export default function App() {
 
   const handleCreateRoom = async () => {
     const name = playerNameInput.trim();
-    const team = teamSelectKey;
-    const logo = TEAM_LOGOS[team] || '';
 
     if (!name) return showToast('Enter your name first', 'error');
     if (!servicesRef.current || !authPromiseRef.current) {
@@ -252,22 +266,12 @@ export default function App() {
       const initialState = buildInitialGame();
       initialState.hostUid = uid;
       initialState.mode = roomMode;
-      if (roomMode === 'host-player') initialState.teams[team] = {
-        name: team,
-        logo,
-        purse: 120,
-        spent: 0,
-        rtm: 5,
-        players: [],
-        ownerName: name,
-        ownerId: uid,
-      };
       initialState.members[uid] = {
         name,
-        team: roomMode === 'host-player' ? team : '',
-        logo: roomMode === 'host-player' ? logo : '',
+        team: '',
+        logo: '',
         isHost: true,
-        joinedAt: Date.now(),
+        joinedAt: serverNow(),
       };
 
       const result = await runTransaction(
@@ -280,7 +284,7 @@ export default function App() {
       setRoomCode(code);
       setMyPlayerId(uid);
       setMyPlayerName(name);
-      setMyTeamKey(roomMode === 'host-player' ? team : '');
+      setMyTeamKey('');
       setIsHost(true);
       setGameState(initialState);
       setInWaitingRoom(true);
@@ -288,8 +292,8 @@ export default function App() {
       saveSession({
         roomCode: code,
         myPlayerName: name,
-        myTeamKey: roomMode === 'host-player' ? team : '',
-        myTeamLogo: roomMode === 'host-player' ? logo : '',
+        myTeamKey: '',
+        myTeamLogo: '',
         isHost: true,
         mode: roomMode,
       });
@@ -307,8 +311,6 @@ export default function App() {
   const handleJoinRoom = async () => {
     const name = playerNameInput.trim();
     const code = roomCodeInput.trim().toUpperCase();
-    const team = teamSelectKey;
-    const logo = TEAM_LOGOS[team] || '';
 
     if (!name) return showToast('Enter your name first', 'error');
     if (code.length !== 6) {
@@ -346,7 +348,7 @@ export default function App() {
         setMyTeamKey(member.team);
         setIsHost(hostFlag);
         setGameState(data);
-        setInWaitingRoom(!data.gameStarted);
+        setInWaitingRoom(true);
         saveSession({
           roomCode: code,
           myPlayerName: member.name,
@@ -359,72 +361,37 @@ export default function App() {
       }
 
       const mode = data.mode || 'host-player';
-      if (data.teams && data.teams[team] && data.teams[team].ownerId !== uid) {
-        return showToast(
-          `${team} is already taken! Choose another team.`,
-          'error'
-        );
-      }
-
-      if (Object.keys(data.teams || {}).length >= 10) {
-        return showToast('All 10 team slots in this room are taken.', 'error');
-      }
-
-      const teamRef = ref(db, `rooms/${code}/teams/${team}`);
-      const reservation = await runTransaction(
-        teamRef,
-        (current) =>
-          current === null
-            ? {
-                name: team,
-                logo,
-                purse: 120,
-                spent: 0,
-                rtm: 5,
-                players: [],
-                ownerName: name,
-                ownerId: uid,
-              }
-            : undefined,
-        { applyLocally: false }
-      );
+      const maxMembers = mode === 'dedicated-host' ? 11 : 10;
+      const joinedAt = serverNow();
+      const reservation = await runTransaction(targetRef, (current) => {
+        if (!current || current.members?.[uid]) return;
+        const members = current.members || {};
+        const teams = current.teams || {};
+        const occupied = Object.values(teams).filter((entry) => entry?.ownerId).length;
+        if (Object.keys(members).length >= maxMembers || occupied >= 10) return;
+        return {
+          ...current,
+          members: { ...members, [uid]: { name, team: '', logo: '', isHost: false, joinedAt } },
+        };
+      }, { applyLocally: false });
 
       if (!reservation.committed) {
-        return showToast(
-          `${team} was just taken. Choose another team.`,
-          'error'
-        );
+        return showToast('This room is full or all teams are taken.', 'error');
       }
-
-      try {
-        await set(ref(db, `rooms/${code}/members/${uid}`), {
-          name,
-          team,
-          logo,
-          isHost: false,
-          joinedAt: Date.now(),
-        });
-      } catch (error) {
-        try {
-          await remove(teamRef);
-        } catch {
-          // ignore cleanup failure
-        }
-        throw error;
-      }
+      const joinedRoom = reservation.snapshot.val();
 
       setRoomCode(code);
       setMyPlayerId(uid);
       setMyPlayerName(name);
-      setMyTeamKey(team);
+      setMyTeamKey('');
       setIsHost(false);
-      setGameState(data);
-      setInWaitingRoom(!data.gameStarted);
+      setGameState(joinedRoom);
+      setInWaitingRoom(true);
       saveSession({
         roomCode: code,
         myPlayerName: name,
-        myTeamKey: team,
-        myTeamLogo: logo,
+        myTeamKey: '',
+        myTeamLogo: '',
         isHost: false,
       });
       listenToRoom(db, code, uid);
@@ -445,19 +412,20 @@ export default function App() {
         delete members[myPlayerId];
         const updates = {};
         updates[`members/${myPlayerId}`] = null;
-        if (myTeamKey) updates[`teams/${myTeamKey}`] = null;
+        if (myTeamKey && latest.teams?.[myTeamKey]) {
+          updates[`teams/${myTeamKey}/ownerId`] = null;
+          updates[`teams/${myTeamKey}/ownerName`] = null;
+        }
         if (latest.hostUid === myPlayerId) {
           const nextHost = Object.entries(members).sort(
             ([, a], [, b]) => (a.joinedAt || 0) - (b.joinedAt || 0)
           )[0];
           updates.hostUid = nextHost ? nextHost[0] : null;
-          if (nextHost) updates[`members/${nextHost[0]}/isHost`] = true;
+          Object.keys(members).forEach((memberId) => {
+            updates[`members/${memberId}/isHost`] = memberId === nextHost?.[0];
+          });
         }
-        if (Object.keys(members).length === 0) {
-          await remove(roomRef);
-        } else {
-          await update(roomRef, updates);
-        }
+        await update(roomRef, updates);
       }
       stopListening();
       clearSession();
@@ -471,6 +439,59 @@ export default function App() {
       showToast('You left the room.', 'success');
     } catch (error) {
       handlePermissionOrGenericError(error, 'leaving the room');
+    }
+  };
+
+  const handleClaimTeam = async () => {
+    if (!servicesRef.current || !roomCode || !myPlayerId) return;
+    const team = teamSelectKey;
+    const targetRef = ref(servicesRef.current.db, `rooms/${roomCode}`);
+    const logo = TEAM_LOGOS[team] || '';
+    const result = await runTransaction(targetRef, (current) => {
+      if (!current?.members?.[myPlayerId]) return;
+      const existing = current.teams?.[team];
+      if (existing?.ownerId && existing.ownerId !== myPlayerId) return;
+      const teamData = existing || { name: team, logo, purse: 120, spent: 0, rtm: 5, players: [] };
+      return {
+        ...current,
+        teams: { ...(current.teams || {}), [team]: { ...teamData, name: team, logo, ownerName: myPlayerName, ownerId: myPlayerId } },
+        members: { ...current.members, [myPlayerId]: { ...current.members[myPlayerId], team, logo } },
+      };
+    }, { applyLocally: false });
+    if (!result.committed) return showToast('That team was just taken. Choose another team.', 'error');
+    setMyTeamKey(team);
+    setGameState(result.snapshot.val());
+    saveSession({ roomCode, myPlayerName, myTeamKey: team, myTeamLogo: logo, isHost });
+    showToast(`${team} joined.`, 'success');
+  };
+
+  const handleKickMember = async (targetUid) => {
+    if (!isHost || targetUid === myPlayerId || !servicesRef.current) return;
+    const { db } = servicesRef.current;
+    const roomRef = ref(db, `rooms/${roomCode}`);
+    try {
+      const snap = await get(roomRef);
+      const latest = snap.val();
+      const member = latest?.members?.[targetUid];
+      if (!member) return;
+      const members = { ...(latest.members || {}) };
+      delete members[targetUid];
+      const updates = { [`members/${targetUid}`]: null };
+      if (member.team && latest.teams?.[member.team]) {
+        updates[`teams/${member.team}/ownerId`] = null;
+        updates[`teams/${member.team}/ownerName`] = null;
+      }
+      if (latest.hostUid === targetUid) {
+        const nextHost = Object.entries(members).sort(([, a], [, b]) => (a.joinedAt || 0) - (b.joinedAt || 0))[0];
+        updates.hostUid = nextHost ? nextHost[0] : null;
+        Object.keys(members).forEach((memberId) => {
+          updates[`members/${memberId}/isHost`] = memberId === nextHost?.[0];
+        });
+      }
+      await update(roomRef, updates);
+      showToast(`${member.name} was removed; their team and roster are available to claim.`, 'success');
+    } catch (error) {
+      handlePermissionOrGenericError(error, 'removing player');
     }
   };
 
@@ -490,7 +511,8 @@ export default function App() {
     const members = (gameState && gameState.members) || {};
     const count = Object.keys(members).length;
     if ((gameState.mode || 'host-player') === 'dedicated-host') {
-      if (Object.keys(gameState.teams || {}).length !== 10) {
+      const ownedTeamCount = Object.values(gameState.teams || {}).filter((team) => team?.ownerId).length;
+      if (ownedTeamCount !== 10) {
         return showToast('A dedicated-host auction needs all 10 teams.', 'error');
       }
     } else if (count < 2) {
@@ -499,10 +521,16 @@ export default function App() {
 
     try {
       const { db } = servicesRef.current;
+      if ((gameState.mode || 'host-player') === 'host-player') {
+        const teams = gameState.teams || {};
+        if (count < 2 || Object.values(members).some((member) => !member.team || !teams[member.team]?.ownerId)) {
+          return showToast('Every player must join a team before the auction starts.', 'error');
+        }
+      }
       await update(ref(db, `rooms/${roomCode}`), {
         gameStarted: true,
         'auction/currentIndex': 0,
-        'auction/bid': makeBidState(0, gameState.mode || 'host-player'),
+        'auction/bid': makeBidState(0, gameState.mode || 'host-player', serverNow()),
       });
     } catch (err) {
       console.error('Failed to start auction:', err);
@@ -511,14 +539,14 @@ export default function App() {
   };
 
   const handlePlaceBid = async () => {
-    if (!gameState || !servicesRef.current) return;
+    if (!gameState || !servicesRef.current || !myTeamKey) return;
     const auc = gameState.auction || {};
     const teams = gameState.teams || {};
     const myTeamData = teams[myTeamKey] || {};
     const idx = auc.currentIndex || 0;
 
-    if (Date.now() - lastBidTimestampRef.current < 1000) return;
-    lastBidTimestampRef.current = Date.now();
+    if (serverNow() - lastBidTimestampRef.current < 1000) return;
+    lastBidTimestampRef.current = serverNow();
 
     const { db } = servicesRef.current;
     const auctionRef = ref(db, `rooms/${roomCode}/auction`);
@@ -533,7 +561,7 @@ export default function App() {
             current.index !== idx ||
             current.highestByTeam === myTeamKey ||
             current.settled ||
-            (current.deadlineAt && current.deadlineAt <= Date.now())
+            (current.deadlineAt && current.deadlineAt <= serverNow())
           ) {
             return;
           }
@@ -547,7 +575,7 @@ export default function App() {
             auctionPlayer: PLAYERS[idx].name,
             uid: myPlayerId,
             amount: newBid,
-            ts: Date.now(),
+            ts: serverNow(),
           };
           const nextBidState = {
             ...current,
@@ -557,8 +585,8 @@ export default function App() {
             highestByUid: myPlayerId,
             bidFeed: [...(current.bidFeed || []), feedItem].slice(-50),
             deadlineAt: Math.min(
-              (current.deadlineAt || Date.now()) + 5000,
-              Date.now() + ((current.timerCapSeconds || 10) * 1000)
+              (current.deadlineAt || serverNow()) + 5000,
+              serverNow() + ((current.timerCapSeconds || 10) * 1000)
             ),
             settled: false,
           };
@@ -590,7 +618,7 @@ export default function App() {
     const { db } = servicesRef.current;
     update(ref(db, `rooms/${roomCode}/auction`), {
       currentIndex: idx,
-      bid: makeBidState(idx, gameState.mode || 'host-player'),
+      bid: makeBidState(idx, gameState.mode || 'host-player', serverNow()),
     });
   };
 
@@ -609,7 +637,7 @@ export default function App() {
       unsoldPlayers: unsold,
       unsoldCount: unsold.length,
       currentIndex: nextIdx,
-      bid: makeBidState(nextIdx, gameState.mode || 'host-player'),
+      bid: makeNextBidState(nextIdx),
     });
     showBanner('⏭️', 'Skipped', `${player.name} moved to unsold`);
   };
@@ -633,7 +661,7 @@ export default function App() {
         unsoldPlayers: unsold,
         unsoldCount: unsold.length,
         currentIndex: nextIdx,
-        bid: makeBidState(nextIdx, gameState.mode || 'host-player'),
+        bid: makeNextBidState(nextIdx),
       });
       showBanner('❌', 'Unsold', `${player.name} goes unsold`);
       return;
@@ -667,7 +695,7 @@ export default function App() {
     updates['auction/soldPlayers'] = soldPlayers;
     updates['auction/soldCount'] = (auc.soldCount || 0) + 1;
     updates['auction/currentIndex'] = nextIdx;
-    updates['auction/bid'] = makeBidState(nextIdx, gameState.mode || 'host-player');
+    updates['auction/bid'] = makeNextBidState(nextIdx);
 
     update(ref(db, `rooms/${roomCode}`), updates);
     showBanner(
@@ -739,7 +767,7 @@ export default function App() {
     updates['auction/soldPlayers'] = soldPlayers;
     updates['auction/soldCount'] = (auc.soldCount || 0) + 1;
     updates['auction/currentIndex'] = nextIdx;
-    updates['auction/bid'] = makeBidState(nextIdx, gameState.mode || 'host-player');
+    updates['auction/bid'] = makeNextBidState(nextIdx);
 
     const { db } = servicesRef.current;
     update(ref(db, `rooms/${roomCode}`), updates);
@@ -755,7 +783,7 @@ export default function App() {
     const { db } = servicesRef.current;
     const bidRef = ref(db, `rooms/${roomCode}/auction/bid`);
     const result = await runTransaction(bidRef, (bid) => {
-      if (!bid || bid.index !== expectedIndex || bid.settled || bid.deadlineAt > Date.now()) return;
+      if (!bid || bid.index !== expectedIndex || bid.settled || bid.deadlineAt > serverNow()) return;
       return { ...bid, settled: true };
     }, { applyLocally: false });
     if (result.committed) handleSellOrUnsold();
@@ -776,17 +804,28 @@ export default function App() {
     });
     initial.teams = resetTeams;
     initial.mode = gameState.mode || 'host-player';
-    initial.auction.bid = makeBidState(0, initial.mode);
+    initial.auction.bid = makeBidState(0, initial.mode, serverNow());
 
     const { db } = servicesRef.current;
     set(ref(db, `rooms/${roomCode}`), initial);
   };
 
   const gameStarted = Boolean(gameState && gameState.gameStarted);
+  const dedicatedHost = gameState?.mode === 'dedicated-host' && isHost;
+  const needsTeam = Boolean(inWaitingRoom && !myTeamKey && !dedicatedHost);
+  const availableTeams = TEAMS.filter((team) => {
+    const ownerId = gameState?.teams?.[team.key]?.ownerId;
+    return !ownerId || ownerId === myPlayerId;
+  });
+  useEffect(() => {
+    if (inWaitingRoom && !myTeamKey && availableTeams.length && !availableTeams.some((team) => team.key === teamSelectKey)) {
+      setTeamSelectKey(availableTeams[0].key);
+    }
+  }, [availableTeams, inWaitingRoom, myTeamKey, teamSelectKey]);
 
   return (
     <>
-      {!gameStarted ? (
+      {!gameStarted || needsTeam ? (
         <LobbyScreen
           playerName={playerNameInput}
           onPlayerNameChange={setPlayerNameInput}
@@ -806,6 +845,11 @@ export default function App() {
           onCopyInviteLink={handleCopyInviteLink}
           onStartGame={handleStartGame}
           onLeaveRoom={handleLeaveRoom}
+          onClaimTeam={handleClaimTeam}
+          availableTeams={availableTeams}
+          myTeamKey={myTeamKey}
+          onKickMember={handleKickMember}
+          myPlayerId={myPlayerId}
         />
       ) : (
         <GameScreen
@@ -822,6 +866,9 @@ export default function App() {
           onResetAuction={handleResetAuction}
           onLeaveRoom={handleLeaveRoom}
           onTimerExpired={handleTimerExpired}
+          onKickMember={handleKickMember}
+          myPlayerId={myPlayerId}
+          serverOffset={serverOffset}
         />
       )}
 
