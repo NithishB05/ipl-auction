@@ -366,9 +366,7 @@ export default function App() {
       const reservation = await runTransaction(targetRef, (current) => {
         if (!current || current.members?.[uid]) return;
         const members = current.members || {};
-        const teams = current.teams || {};
-        const occupied = Object.values(teams).filter((entry) => entry?.ownerId).length;
-        if (Object.keys(members).length >= maxMembers || occupied >= 10) return;
+        if (Object.keys(members).length >= maxMembers) return;
         return {
           ...current,
           members: { ...members, [uid]: { name, team: '', logo: '', isHost: false, joinedAt } },
@@ -376,7 +374,32 @@ export default function App() {
       }, { applyLocally: false });
 
       if (!reservation.committed) {
-        return showToast('This room is full or all teams are taken.', 'error');
+        const latest = reservation.snapshot.val();
+        const latestMembers = latest?.members || {};
+        const latestTeams = latest?.teams || {};
+        if (latestMembers[uid]) {
+          const member = latestMembers[uid];
+          const hostFlag = latest.hostUid === uid;
+          setRoomCode(code);
+          setMyPlayerId(uid);
+          setMyPlayerName(member.name || name);
+          setMyTeamKey(member.team || '');
+          setIsHost(hostFlag);
+          setGameState(latest);
+          setInWaitingRoom(true);
+          saveSession({ roomCode: code, myPlayerName: member.name || name, myTeamKey: member.team || '', myTeamLogo: member.logo || '', isHost: hostFlag });
+          listenToRoom(db, code, uid);
+          return;
+        }
+        if (Object.keys(latestMembers).length >= maxMembers) {
+          return showToast(`Room is full (${Object.keys(latestMembers).length}/${maxMembers} players).`, 'error');
+        }
+        const freeTeamExists = TEAMS.some((team) => {
+          const entry = latestTeams[team.key];
+          return !entry?.ownerId || !latestMembers[entry.ownerId] || latestMembers[entry.ownerId]?.team !== team.key;
+        });
+        if (!freeTeamExists) return showToast('All 10 teams in this room are assigned.', 'error');
+        return showToast('Could not reserve a seat. Please try joining again.', 'error');
       }
       const joinedRoom = reservation.snapshot.val();
 
@@ -450,7 +473,8 @@ export default function App() {
     const result = await runTransaction(targetRef, (current) => {
       if (!current?.members?.[myPlayerId]) return;
       const existing = current.teams?.[team];
-      if (existing?.ownerId && existing.ownerId !== myPlayerId) return;
+      const existingOwnerStillInRoom = existing?.ownerId && current.members?.[existing.ownerId]?.team === team;
+      if (existingOwnerStillInRoom && existing.ownerId !== myPlayerId) return;
       const teamData = existing || { name: team, logo, purse: 120, spent: 0, rtm: 5, players: [] };
       return {
         ...current,
